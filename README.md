@@ -1,277 +1,359 @@
-# Brain Tumor Classification from MRI Images
+# Brain Tumor MRI Classification
 
-## Overview
-This repository contains a machine learning pipeline designed for the binary classification of brain MRI scans into **Tumor** and **Healthy** categories. The project implements a comparative analysis of three distinct modeling approaches:
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-1.6-F7931E?style=flat-square&logo=scikitlearn&logoColor=white)
+![XGBoost](https://img.shields.io/badge/XGBoost-3.4-1976D2?style=flat-square)
+![TensorFlow](https://img.shields.io/badge/TensorFlow-2.20-FF6F00?style=flat-square&logo=tensorflow&logoColor=white)
+![OpenCV](https://img.shields.io/badge/OpenCV-4.14-5C3EE8?style=flat-square&logo=opencv&logoColor=white)
+![Kaggle](https://img.shields.io/badge/Run%20on-Kaggle-20BEFF?style=flat-square&logo=kaggle&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-3DA639?style=flat-square)
+![Reproducible](https://img.shields.io/badge/Seeds-42%20fixed-8A2BE2?style=flat-square)
 
-- Support Vector Machine (SVM)
-- Feedforward Neural Network (MLP)
-- XGBoost
+> **SVM · Neural Network · XGBoost** under a rigorous, leak-free evaluation protocol —
+> with exact McNemar tests, Friedman statistics, paired bootstrap CIs, duplicate-leakage
+> audits, and a ResNet50 baseline for context.
 
-By leveraging traditional computer vision techniques for feature extraction, the pipeline transforms raw imaging data into structured tabular formats suitable for classical machine learning algorithms.
+Binary classification of **5,000 Kaggle MRI scans** (3,000 tumor / 2,000 healthy), rebuilt
+from the ground up to publication-grade standards: the original notebook's task and model
+families are kept, but every methodological weakness — single split, no significance
+testing, uninformative HSV features, hidden duplicate leakage — is replaced with a
+defensible, measurable fix.
+
+**Headline result:** the tuned RBF-SVM reaches **0.980 accuracy / 0.998 ROC-AUC** on a
+held-out test set of 1,000 images — statistically indistinguishable from a frozen
+ResNet50 transfer-learning baseline (0.978 / 0.996) at a fraction of the training cost.
+
+---
+
+## Table of Contents
+
+- [Pipeline Overview](#pipeline-overview)
+- [Key Results](#key-results)
+- [Why This Project Is Different](#why-this-project-is-different)
+- [Dataset](#dataset)
+- [Methodology](#methodology)
+- [Results](#results)
+- [Statistical Significance](#statistical-significance)
+- [Feature Ablations](#feature-ablations)
+- [Explainability](#explainability)
+- [Classical vs Deep Learning](#classical-vs-deep-learning)
+- [Project Structure](#project-structure)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [Results Artifacts](#results-artifacts)
+- [Limitations](#limitations)
+- [Roadmap](#roadmap)
+- [License](#license)
+
+---
+
+## Pipeline Overview
+
+| Stage | What happens | Guardrail |
+|---|---|---|
+| **1 · Data loading** | 5,000 MRI images indexed; filename source-pattern tags recorded | Source-vs-label confounder check |
+| **2 · Data audit** | dHash near-duplicate grouping (union-find), color & size sanity | 37.9% of images in duplicate groups quantified |
+| **3 · Preprocessing** | Grayscale → 128×128 (INTER_AREA) → per-image standardization → optional CLAHE | Toggleable, cache-keyed |
+| **4 · Feature extraction** | Intensity (74) + GLCM (24) + LBP (10) + HOG (324) = **432 dims**, disk-cached | ~9 min for the full corpus, once |
+| **5 · Split & protocol** | Stratified 80/20 holdout touched **once**; repeated 5×3 CV inside training | Shared folds across all models |
+| **6 · Model zoo** | LR, linear/RBF SVM, RandomForest, XGBoost, compact NN — leak-free pipelines | Scaler/PCA refit inside every fold |
+| **7 · Statistical testing** | Exact McNemar (pairwise), Friedman + Wilcoxon post-hoc, bootstrap CIs | Evidence, not vibes |
+| **8 · Explainability** | Permutation importance, SHAP, misclassified-image gallery | Full artifact export |
+
+<p align="center">
+  <img src="assets/diagram_pipeline.png" alt="Pipeline architecture" width="820">
+</p>
+
+---
+
+## Key Results
+
+| Model | Test accuracy | Sensitivity | Specificity | ROC-AUC | PR-AUC |
+|---|---:|---:|---:|---:|---:|
+| **SVM RBF (tuned)** | **0.980** | 0.987 | **0.970** | **0.998** | 0.998* |
+| **XGBoost (tuned)** | 0.979 | **0.990** | 0.963 | 0.996 | — |
+| **XGBoost** | 0.978 | 0.985 | 0.968 | 0.996 | **0.998** |
+| **ResNet50 baseline** | 0.978 | 0.983 | 0.970 | 0.996 | — |
+| RandomForest | 0.972 | 0.983 | 0.955 | 0.995 | 0.997 |
+| SVM RBF | 0.975 | 0.982 | 0.965 | 0.995 | 0.996 |
+| NN compact (64-32) | 0.966 | 0.973 | 0.955 | 0.993 | — |
+| LogisticRegression | 0.943 | 0.953 | 0.928 | 0.976 | 0.981 |
+| SVM linear | 0.886 | 0.907 | 0.855 | 0.949 | 0.962 |
+
+\* best available reported value per model/config from `results/`.
+
+**21 / 1,000** test errors for the final model — all exported to a full-resolution
+[misclassified-image gallery](#explainability).
+
+---
+
+## Why This Project Is Different
+
+Most Kaggle-style notebooks stop at a single train/test split and a number. This rebuild
+was driven by a 12-point technical review of the original pipeline, and every fix is
+**measured**, not asserted:
+
+| # | Original issue | Fix implemented |
+|---|---|---|
+| 1 | Single split, single seed, no uncertainty | Repeated stratified 5-fold CV (×3) + single held-out test set |
+| 2 | No significance testing | Exact **McNemar** + **Friedman** + paired **bootstrap CIs** |
+| 3 | HSV histogram on grayscale MRI (99.2% dead dimensions) | Grayscale intensity stats, multi-scale GLCM, LBP, HOG — all ablatable |
+| 4 | No preprocessing | Fixed resize, per-image standardization, toggleable CLAHE |
+| 5 | Possible near-duplicate leakage | dHash duplicate audit + split-overlap quantification (32.4% of test) |
+| 6 | Narrow metrics | Accuracy, balanced acc, sensitivity, specificity, F1, MCC, kappa, ROC-AUC, PR-AUC |
+| 7 | Fixed 0.5 threshold | Isotonic calibration + Youden operating point on CV predictions |
+| 8 | Overparameterized NN (1024 units on 23 inputs) | Compact 64-32 head: dropout + L2 + class weights + real early stopping |
+| 9 | XGBoost untuned | Randomized search over 7 hyperparameters (40 iters, CV-scored) |
+| 10 | No explainability | Permutation importance + SHAP + error gallery |
+| 11 | No DL reference | Flag-guarded ResNet50 transfer-learning baseline |
+| 12 | No reproducibility | Pinned versions, fixed seeds, machine-readable exports, FAST_MODE |
 
 ---
 
 ## Dataset
 
-- **Source:** [Brain Tumor Multimodal Image CT and MRI](https://www.kaggle.com/datasets/murtozalikhon/brain-tumor-multimodal-image-ct-and-mri)
-- **Classes:** Healthy (2,000 images), Tumor (3,000 images)
-- **Total Samples:** 5,000 MRI scans
-- **Preprocessing:** Images are loaded via OpenCV and processed through a unified feature extraction pipeline to ensure consistency across all models.
+- **Source:** Kaggle — `murtozalikhon/brain-tumor-multimodal-image-ct-and-mri` (MRI subset)
+- **Size:** 5,000 images — 3,000 tumor / 2,000 healthy (60/40 prevalence retained)
+- **Median resolution:** 512 × 512 · modality sanity flags: 17 / 5,000
+
+<p align="center">
+  <img src="assets/fig_sample_grid.png" alt="Sample grid" width="820">
+</p>
+
+**Duplicate audit (the leak nobody reports):**
+
+- 614 near-duplicate groups (dHash, Hamming ≤ 6) covering **1,896 / 5,000 images (37.9%)**
+- **324 test images (32.4%)** share a near-duplicate with the training partition —
+  the *maximum* accuracy inflation the image-level split can induce, reported alongside
+  every headline number. A grouped-split harness is included for conservative re-runs.
 
 ---
 
 ## Methodology
 
-### Feature Engineering
+**Leak-free by construction.** Every scaler, PCA, and calibration lives *inside* the
+scikit-learn `Pipeline`, refit per CV fold. All model selection, tuning, and threshold
+choice happen inside the 4,000-image training partition; the 1,000-image test set is
+touched exactly once per final model.
 
-Raw pixel values are transformed into a compact, discriminative feature space using two complementary techniques:
+**Protocol:** `RepeatedStratifiedKFold(n_splits=5, n_repeats=3)` with a **shared** CV
+object across all models (required for the Friedman test) · 2,000-resample paired
+bootstrap CIs · seeds fixed at 42 for `random`, `numpy`, and `tensorflow`.
 
-1. **Color Histograms**
-   - 3D histograms computed in HSV color space (8 bins per channel)
-   - Capture global color distribution
-   - Produce **512 features**
+**Feature blocks (all ablatable):**
 
-2. **GLCM Texture Analysis**
-   - Gray-Level Co-occurrence Matrices extract spatial texture patterns
-   - Computes:
-     - Contrast
-     - Homogeneity
-     - Energy
-     - Correlation
-   - Produce **4 texture features**
-
-### Combined Feature Vector
-- Total dimensionality per image: **516 features**
+| Block | Dims | Content |
+|---|---:|---|
+| intensity | 74 | 64-bin histogram + stats + percentiles |
+| glcm | 24 | contrast/homogeneity/energy/correlation × distances {1,2,4} × 4 angles, mean+std |
+| lbp | 10 | uniform LBP histogram (P=8, R=1) |
+| hog | 324 | 9 orientations, 16×16 cells, L2-Hys |
+| legacy | 516 | exact original HSV+GLCM representation, kept for controlled comparison |
 
 ---
 
-## Dimensionality Reduction & Scaling
+## Results
 
-- Features are standardized using `StandardScaler` to ensure:
-  - Zero mean
-  - Unit variance
+### Repeated CV (training partition, identical folds)
 
-- Principal Component Analysis (PCA) is applied to retain **95% cumulative explained variance**, reducing the feature space:
+| Model | CV accuracy | CV ROC-AUC | Fit time |
+|---|---:|---:|---:|
+| XGBoost | 0.9757 ± 0.0033 | 0.9965 ± 0.0020 | 78.6 s |
+| RandomForest | 0.9725 ± 0.0036 | 0.9954 ± 0.0019 | 77.5 s |
+| SVM RBF | 0.9723 ± 0.0057 | 0.9951 ± 0.0020 | 16.1 s |
+| LogisticRegression | 0.9444 ± 0.0083 | 0.9803 ± 0.0051 | 4.2 s |
+| SVM linear | 0.9033 ± 0.0078 | 0.9601 ± 0.0055 | 155.3 s |
 
-```text
-516 dimensions → 23 principal components
-```
-
-This mitigates the curse of dimensionality while preserving critical discriminative information.
-
----
-
-## Modeling & Hyperparameter Optimization
-
-Three distinct architectures are trained and evaluated on the PCA-transformed dataset.
-
-### 1. Support Vector Machine (SVM)
-
-- Kernel: Radial Basis Function (RBF)
-- Hyperparameter tuning via `GridSearchCV`
-
-Best parameters:
-
-```python
-C = 100
-gamma = 0.1
-```
+<p align="center">
+  <img src="assets/fig_roc_pr.png" alt="ROC and PR curves" width="820">
+</p>
 
 ---
 
-### 2. Feedforward Neural Network (MLP)
+## Statistical Significance
 
-Architecture:
+**Exact McNemar (test set, threshold 0.5)** — the paired test on discordant pairs:
 
-```text
-23 → 1024 → 256 → 128 → 1
-```
+| Comparison | A right / B wrong | B right / A wrong | p-value |
+|---|---:|---:|---:|
+| SVM_rbf vs XGBoost | 7 | 10 | **0.629** |
+| SVM_rbf vs RandomForest | 10 | 7 | **0.629** |
+| RandomForest vs XGBoost | 2 | 8 | **0.109** |
+| SVM_linear vs XGBoost | 5 | 97 | 3.5e-23 |
+| LogisticRegression vs XGBoost | 7 | 42 | 3.6e-07 |
 
-Configuration:
-- ReLU activations
-- Binary crossentropy loss
-- Adam optimizer
-- Early stopping for overfitting prevention
+> The top three models are **statistically inseparable** — the "best model" is a cluster,
+> and rankings inside it are noise. Friedman confirms heterogeneity overall
+> (χ² = 54.52, p = 4.1e-11); post-hoc Wilcoxon (Bonferroni) mirrors the picture.
 
----
+**Paired bootstrap 95% CIs (2,000 resamples):**
 
-### 3. XGBoost Classifier
-
-Optimized parameters:
-
-```python
-n_estimators = 100
-learning_rate = 0.1
-max_depth = 5
-```
+<p align="center">
+  <img src="assets/chart_bootstrap_ci.png" alt="Bootstrap CIs" width="760">
+</p>
 
 ---
 
-## Performance Metrics
+## Feature Ablations
 
-Models are evaluated on a held-out test set comprising 20% of the dataset with stratified sampling.
+RandomForest on identical folds — what actually drives performance:
 
-Results indicate that ensemble tree-based methods significantly outperform kernel methods and shallow neural networks on handcrafted image features.
+| Feature set | Dims | CV ROC-AUC | Test AUC |
+|---|---:|---:|---:|
+| **full_stack (upgraded)** | 432 | **0.996 ± 0.002** | 0.996 |
+| legacy (HSV + 1-offset GLCM) | 516 | 0.995 ± 0.001 | 0.997 |
+| texture_all (GLCM+LBP+HOG) | 358 | 0.994 ± 0.001 | 0.991 |
+| hog_only | 324 | 0.990 ± 0.003 | 0.988 |
+| intensity_only | 74 | 0.988 ± 0.003 | 0.994 |
+| glcm_only | 24 | 0.985 ± 0.003 | 0.987 |
+| lbp_only | 10 | 0.962 ± 0.007 | 0.965 |
 
-| Model | Accuracy | Precision (Tumor) | Recall (Tumor) | F1-Score (Tumor) |
-|------|------|------|------|------|
-| SVM (RBF) | 87.0% | 0.86 | 0.94 | 0.90 |
-| Neural Network (MLP) | 88.0% | 0.90 | 0.90 | 0.90 |
-| **XGBoost** | **93.0%** | **0.93** | **0.95** | **0.94** |
+<p align="center">
+  <img src="assets/fig_ablation.png" alt="Ablation" width="700">
+</p>
+
+The upgraded stack wins CV AUC with **84 fewer dimensions** than the legacy block —
+and every dimension has a stated physical meaning.
+
+---
+
+## Explainability
+
+- **Permutation importance** — near-zero per-block drops = inter-block *redundancy*
+  (blocks overlap; the model absorbs shuffles). Reported as the redundancy finding it is.
+- **SHAP** (TreeExplainer on tuned XGBoost) — per-patient feature attribution.
+- **Error gallery** — all 21 test failures rendered at full resolution with true label,
+  predicted probability, and source family: the fastest route to a clinical conversation.
+
+<p align="center">
+  <img src="assets/fig_error_gallery.png" alt="Error gallery" width="820">
+</p>
+
+**Calibration + thresholds:** isotonic calibration (3-fold internal CV) with Youden
+operating points priced on CV predictions — e.g. RBF-SVM at threshold 0.720 trades
+1 pt of sensitivity for +2 pt specificity (0.968 → 0.980). The trade is made explicit,
+never hidden behind a fixed 0.5.
+
+<p align="center">
+  <img src="assets/fig_calibration.png" alt="Calibration" width="440">
+</p>
+
+---
+
+## Classical vs Deep Learning
+
+| | Classical stack (this repo) | Frozen ResNet50 baseline |
+|---|---|---|
+| Best test accuracy | **0.980** | 0.978 |
+| Best test ROC-AUC | **0.998** | 0.996 |
+| Training cost | seconds–minutes on CPU | ~2.5 min on T4 GPU |
+| Explainability | SHAP + named features | Grad-CAM (roadmap P4) |
+| Retraining loop | sub-minute | GPU session |
+
+Within the McNemar inseparability band, learned representations add **nothing measurable
+on this split** — so the classical stack is the rational default, with deep learning
+promoted only if external validation says otherwise.
 
 ---
 
 ## Project Structure
 
 ```text
-├── brain_tumor_classification.ipynb
-├── requirements.txt
-├── README.md
-└── assets/
+.
+├── brain-tumor-mri-classification.ipynb   # the entire pipeline (single notebook)
+├── results/                               # auto-generated artifacts (CSV/JSON/PNG)
+│   ├── environment.json                   # pinned versions + CONFIG snapshot
+│   ├── dataset_index.csv                  # per-image index w/ source + dup tags
+│   ├── data_audit.json / split_audit.json
+│   ├── cv_model_comparison.csv
+│   ├── test_metrics_threshold050.csv
+│   ├── mcnemar_tests.csv / wilcoxon_posthoc.csv / bootstrap_cis.csv
+│   ├── calibration_thresholds.csv
+│   ├── ablation_feature_blocks.csv
+│   ├── per_source_performance.csv
+│   ├── cnn_baseline_metrics.csv
+│   ├── results_summary.json
+│   └── fig_*.png                          # all diagnostic figures
+├── feature_cache/                         # cached feature matrices (.npz)
+└── README.md
 ```
 
-### Structure Description
-
-- `brain_tumor_classification.ipynb` → Main notebook containing the complete ML pipeline
-- `requirements.txt` → Required Python dependencies
-- `README.md` → Project documentation
-- `assets/` → Optional directory for plots and architecture diagrams
-
 ---
 
-## Installation & Usage
-
-### Prerequisites
-
-- Python 3.8+
-- Jupyter Notebook or JupyterLab
-
----
-
-### Setup
-
-Clone the repository and install the dependencies:
+## Installation
 
 ```bash
-git clone <repository-url>
-cd brain-tumor-classification
-pip install -r requirements.txt
+# Python 3.10+ (reference run: 3.13.15 on Kaggle)
+pip install kagglehub numpy pandas scikit-learn xgboost tensorflow \
+            opencv-python scikit-image scipy matplotlib
 ```
 
----
+The dataset is pulled automatically via `kagglehub` on first run; or point
+`CONFIG["DATA_DIR"]` at a local copy of the MRI folder.
 
-### Running the Pipeline
+## Usage
 
-Execute the notebook:
+Open the notebook and **Run All**. Execution order matters; sections are numbered.
 
-```bash
-jupyter notebook brain_tumor_classification.ipynb
-```
+| Run mode | Setting | Cost |
+|---|---|---|
+| Full-quality (reference) | `FAST_MODE = False` | < 1 h CPU (+ GPU if `RUN_CNN`) |
+| Smoke run | `FAST_MODE = True` | ~3 min |
+| Include ResNet50 baseline | `RUN_CNN = True` | ~15–30 min on GPU |
 
----
+Everything lands in `results/` — tables, figures, and the consolidated
+`results_summary.json`.
 
-### Inference on New Images
+## Configuration
 
-The notebook includes a helper function:
+All knobs live in one dictionary (Section 1 of the notebook):
 
 ```python
-from pipeline import predict_single_image_with_features
-
-prediction = predict_single_image_with_features(
-    image_path,
-    model,
-    scaler,
-    pca
-)
+CONFIG = {
+    "KAGGLE_DATASET": "murtozalikhon/brain-tumor-multimodal-image-ct-and-mri",
+    "IMG_SIZE": 128,            # fixed resize for feature extraction
+    "APPLY_CLAHE": True,        # toggleable preprocessing stage
+    "RANDOM_STATE": 42,         # seeds random / numpy / tensorflow
+    "TEST_SIZE": 0.20,          # held-out fraction (touched once per final model)
+    "N_CV_FOLDS": 5,            # folds per repetition
+    "N_CV_REPEATS": 3,          # 15 fold-scores per model
+    "N_BOOTSTRAP": 2000,        # paired bootstrap resamples
+    "NEAR_DUP_THRESHOLD": 6,    # dHash Hamming distance for duplicate grouping
+    "FAST_MODE": False,         # smoke run (same methodology, coarser uncertainty)
+    "RUN_CNN": True,            # Section 9 ResNet50 baseline (GPU)
+    "RESULTS_DIR": "results",
+    "CACHE_DIR": "feature_cache",
+}
 ```
 
-This function performs:
-1. Feature extraction
-2. Scaling
-3. PCA transformation
-4. Final classification
+## Results Artifacts
 
----
+Every table and figure is generated mechanically from the exports in `results/` —
+the manuscript writes itself. Start with `results_summary.json` for the headline
+package (best CV model, test metrics, bootstrap CIs, ablation, leakage bound).
 
-## Dependencies
+## Limitations
 
-### Core Libraries
-- `numpy`
-- `pandas`
-- `scikit-learn`
+- **No patient identifiers** → patient-level generalization cannot be estimated;
+  the duplicate audit bounds but cannot remove this threat.
+- **Source–label confounding** → per-source metrics are undefined in this collection;
+  an external validation set is the clean remedy.
+- **Thresholds priced, not prescribed** → the Youden point is a statistical convention;
+  a prospective operating point needs clinical cost input.
+- **Single dataset, single prevalence** → precision shifts with deployment prevalence;
+  PR curves and calibration are the prevalence-robust views.
 
-### Computer Vision
-- `opencv-python`
-- `scikit-image`
+## Roadmap
 
-### Deep Learning
-- `tensorflow`
-- `keras`
-
-### Gradient Boosting
-- `xgboost`
-
-### Visualization & Utilities
-- `matplotlib`
-- `kagglehub`
-
----
-
-## Future Work & Improvements
-
-### End-to-End Deep Learning
-Replace handcrafted feature engineering with:
-- Convolutional Neural Networks (CNNs)
-- Vision Transformers (ViTs)
-
-to automatically learn spatial hierarchies from raw MRI images.
-
-### Data Augmentation
-Introduce:
-- Rotation
-- Flipping
-- Brightness adjustment
-- Scaling
-- Random cropping
-
-to improve generalization and robustness.
-
-### Cross-Validation
-Implement k-fold cross-validation for statistically robust performance estimation.
-
-### Class Imbalance Handling
-Explore:
-- SMOTE oversampling
-- Class weighting
-- Focal loss
-
-to better address dataset imbalance.
-
-### Explainability
-Integrate:
-- SHAP
-- LIME
-- Grad-CAM
-
-for interpretable medical AI predictions and improved clinical trust.
-
----
+| Phase | Theme | Gate to advance |
+|---|---|---|
+| **P0–P1 (done)** | Leak-free protocol + attribution + calibration | Numbers frozen as pre-registered baseline |
+| **P2** | External validation (patient-disjoint, multi-source) | AUC drop vs in-distribution understood |
+| **P3** | Deep route done right (fine-tuned encoders, patient-level CV) | Beats classical beyond the CI band externally |
+| **P4** | Grad-CAM overlays, ONNX + FastAPI serving, drift monitoring | Prospective operating point clinically approved |
 
 ## License
 
-This project is released under the **MIT License**.
-
-See the `LICENSE` file for more information.
-
----
-
-## References
-
-1. Kaggle Dataset: *Brain Tumor Multimodal Image CT and MRI*
-2. Haralick, R. M., Shanmugam, K., & Dinstein, I. (1973).
-   *Textural Features for Image Classification*.
-   IEEE Transactions on Systems, Man, and Cybernetics.
-
-3. Chen, T., & Guestrin, C. (2016).
-   *XGBoost: A Scalable Tree Boosting System*.
-   KDD Conference Proceedings.
+Released under the [MIT License](LICENSE). The dataset is governed by its Kaggle
+collection terms — cite the original dataset authors for any derivative work.
